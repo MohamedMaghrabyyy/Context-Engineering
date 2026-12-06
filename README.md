@@ -243,3 +243,125 @@ For example:
 - Keep system prompts focused on instructions that genuinely require model judgment.
 
 The goal is to build a reliable system rather than relying on an increasingly complicated prompt.
+
+
+# Agentic Search
+
+**Normal (Predefined) Search:**
+
+A predefined search workflow consists of hardcoded steps, usually defined in the system prompt or application logic. The model follows these instructions and makes the specified tool calls to accomplish the task.
+
+The search strategy and sequence of operations are largely predetermined.
+
+**Agentic Search:**
+
+Instead of providing a predefined sequence of steps, we provide the model with:
+- The task it needs to accomplish.
+- Available tool definitions.
+- Relevant instructions and constraints.
+
+The model then decides what information it needs, which tools to use, and how to approach the task.
+
+It can autonomously take zero or more steps (an unspecified number of tool calls) to accomplish the task. We can also impose a maximum number of steps or tool calls to control execution.
+
+This reasoning allows the model to:
+- Fill gaps in the available information.
+- Choose the most appropriate tools.
+- Determine the order in which tools should be called.
+- Adapt its search strategy based on previous results.
+- Retrieve information from multiple data sources (databases, web search, APIs, etc.).
+
+**Example:**
+
+If we ask an agent to compare two products, it might:
+1. Search the web for both products.
+2. Retrieve their prices from a database.
+3. Call an API to retrieve their specifications.
+4. Search for customer reviews.
+5. Combine the retrieved information and generate a comparison.
+
+The model determines which steps are necessary rather than blindly following a predefined sequence.
+
+**RAG vs. Agentic Search:**
+
+RAG (Retrieval-Augmented Generation) typically uses a predefined retrieval pipeline:
+
+1. Receive a user query.
+2. Retrieve relevant chunks/documents from a knowledge base.
+3. Optionally rerank and filter the retrieved results.
+4. Add the retrieved information to the prompt.
+5. Generate a response using the augmented context.
+
+Agentic search gives the model more control over the retrieval process. It can decide which sources to query, which tools to use, and whether additional retrieval steps are necessary.
+
+Note: RAG and agentic search are not mutually exclusive. An agent can use a RAG pipeline as one of its tools.
+
+---
+
+## Tips on Tool Definitions
+
+Tool definitions are provided to the model either through the system prompt or through the dedicated tools field in the model API call.
+
+Tool definitions should clearly specify:
+
+- **Description:** What the tool does.
+- **Inputs:** What arguments it accepts, their types, and expected formats.
+- **Outputs:** What it returns and in what format.
+- **When to use:** The situations in which the tool should be called.
+- **When NOT to use:** Situations in which the tool is inappropriate.
+- **Relationship with other tools:** Explain similarities and differences between tools to prevent confusion when selecting the appropriate one.
+
+Clear tool definitions help the model select the correct tool and provide valid arguments.
+
+---
+
+## Tool Registries
+
+When we have a very large number of tools, including all their definitions in every model call can:
+- Consume a significant number of tokens.
+- Fill up the context window with unnecessary information.
+- Make it harder for the model to identify and select the appropriate tool.
+- Increase the likelihood of tool-selection errors.
+
+A possible solution is a **Tool Registry**, which acts as a search engine for available tools.
+
+### How It Works
+
+A tool registry generally consists of two main components:
+
+**1. Tool Repository:**
+
+A collection of available tool definitions and their descriptions. These can be stored in a database, vector store, or another searchable data structure.
+
+**2. Tool Search Mechanism:**
+
+A search tool that allows the model to search the repository for the tools it needs.
+
+The general workflow:
+
+1. The model receives the user's task and the tool-search tool definition.
+2. The model searches the tool registry for the appropriate tools.
+3. The registry retrieves the relevant tool definitions.
+4. The harness makes those tools available to the model.
+5. The model calls the selected tools to accomplish the task.
+
+### Advantages
+
+- Reduces the number of tool definitions included in the initial context.
+- Makes systems with hundreds or thousands of tools more manageable.
+- Helps the model focus on the tools relevant to the current task.
+
+### Disadvantages
+
+- Introduces additional latency because the model needs to search for tools before using them.
+- Adds another retrieval mechanism that needs to be maintained.
+- Poor tool retrieval can prevent the model from discovering the correct tool.
+
+### When to Use a Tool Registry?
+
+If we have a small number of tools and most of them are frequently used, including all their definitions in every model call is generally simpler and cheaper.
+
+However, when we have a large number of tools and only a small subset is relevant to each task, a tool registry can reduce context consumption and improve tool selection.
+
+The trade-off is between the additional retrieval overhead and the cost of including all tool definitions in every request.
+
