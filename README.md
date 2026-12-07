@@ -707,3 +707,312 @@ The goal is to balance context size against the cost of retrieving stored inform
 | Scratch Pads | Store large information externally for later retrieval | Additional retrieval latency and maintenance |
 
 The overall goal of context management is to maintain a context that is **small, relevant, accurate, and sufficient for the current task**, without discarding information that might be needed later.
+
+
+# Scratch Pads vs. Memories
+
+**Scratch Pads:**
+
+Scratch pads are usually flat files (JSON, Markdown, etc.) containing raw data that can be accessed by the agent when needed.
+
+- Usually not indexed.
+- Not necessarily maintained across sessions.
+- Useful for storing large amounts of information temporarily during a task.
+- Can store full documents and provide pointers (document IDs, descriptions, etc.) for later retrieval.
+
+**Memories:**
+
+An alternative is storing persistent memories in a vector database.
+
+- Persistent across different sessions.
+- Can be accessed by different agents.
+- Supports semantic search to retrieve relevant memories.
+- Stores curated information rather than necessarily keeping all previous interactions.
+
+However, not every piece of information should be stored in memory. We should only store information that is likely to be useful in future tasks.
+
+---
+
+## Memory Architecture
+
+A typical memory system can have three data sources:
+
+**1. AGENTS.md:**
+
+A file containing important instructions, rules, and information that should be available in every session.
+
+- Loaded automatically at the beginning of each session using a hook.
+- Always included in the context.
+- Should be short and simple because it consumes context in every session.
+- Usually maintained manually by the user or development team.
+
+**2. Vector Database:**
+
+Contains curated memories from previous sessions.
+
+- Persistent across sessions.
+- Not loaded entirely into context.
+- The agent searches for relevant memories when needed.
+- Contains both memory data and metadata.
+
+**3. Message History:**
+
+Contains previous conversations and messages, even if they were not converted into memories.
+
+It can be searched using lexical search (e.g., grep) when the agent needs information that was not considered reusable enough to store in memory.
+
+For example, a temporary instruction might not deserve a persistent memory, but it could still be useful to retrieve it from the message history.
+
+**General Workflow:**
+
+1. The agent checks AGENTS.md, which is automatically loaded at the start of the session.
+2. It checks whether an available tool can retrieve the required information.
+3. Before taking an action, it searches the memory database if the task involves people, projects, or previous decisions.
+4. If necessary, it searches the message history or asks the user instead of making assumptions.
+
+The agent can also search memories again during execution if it encounters repeated errors, confusing behavior, or realizes that previous context might be relevant.
+
+---
+
+## Memory Structure and Metadata
+
+Memories should contain structured data and metadata.
+
+**Memory Data:**
+
+The actual information stored in the memory. It should be self-contained and understandable without the original conversation.
+
+Markdown formatting can help organize information into sections such as:
+- Preferences.
+- Reusable knowledge.
+- Rules.
+- Common failures.
+- Decisions and results.
+- Exact references.
+
+**Memory Metadata:**
+
+Metadata helps filter and rerank retrieved memories.
+
+Some useful fields:
+
+| Metadata | Purpose |
+|---|---|
+| `time_created` | When the memory was created. |
+| `last_accessed` | When it was last retrieved. |
+| `access_count` | How many times it has been retrieved. |
+| `source` | Where the information came from. |
+| `type` | Whether it represents a fact, rule, or artifact. |
+| `effective_date` | When a particular rule or instruction becomes effective. |
+| `scope` | The context in which the memory applies. |
+
+The `source` field can distinguish between:
+- `user_direct`: Explicit information or instructions provided directly by the user.
+- `user_indirect`: Preferences or rules inferred from the user's messages.
+- `model`: Information inferred from the model's own execution, reasoning, and tool outputs.
+
+Generally, `user_direct` is more reliable than `user_indirect`, which is more reliable than `model`.
+
+The `access_count` field can also help identify useful memories versus memories that are rarely or never retrieved, making it useful for evaluation.
+
+---
+
+## Reading Memories
+
+Memory reading is the process of retrieving relevant memories from the vector database and injecting them into the context.
+
+**When should we read memories?**
+
+Ideally, just before the agent takes an action.
+
+The system prompt can instruct the agent to search memories when a task involves:
+- People.
+- Projects.
+- Previous decisions.
+- User preferences.
+- Earlier instructions.
+
+For clearly self-contained tasks, memory retrieval might not be necessary.
+
+The agent should generally have two opportunities to retrieve memories:
+
+1. Before its first action (the ideal time).
+2. During execution, if it encounters errors or realizes previous context might be relevant.
+
+The retrieved memories are added to the context along with selected metadata, helping the model understand the information and its origin.
+
+**Important:**
+
+Memories can conflict with each other, causing context clash.
+
+For example, one memory might instruct the agent to star emails from a particular person, while another instructs it to archive marketing emails from that person.
+
+Possible solutions:
+- Search for additional memories that clarify the situation.
+- Search the message history for the original instructions.
+- Ask the user when the conflict cannot be resolved reliably.
+
+The agent should not simply guess when important instructions conflict.
+
+---
+
+## Writing Memories
+
+Writing memories is the process of extracting reusable information from the current session and storing it for future sessions.
+
+A recommended approach is to use a hook that writes memories after the session becomes idle, rather than continuously writing them during execution.
+
+This prevents temporary instructions or changing preferences from being prematurely stored.
+
+For example, an instruction that applies only to the current week shouldn't necessarily become a permanent memory.
+
+### The Two Phases of Memory Writing
+
+**Phase 1: Extracting Candidate Memories**
+
+The hook reads the message history, usually processing only the messages added since its last write.
+
+It then extracts or summarizes useful information into candidate memory records.
+
+When deciding what to store, focus particularly on user interventions, such as:
+- Repeated requests.
+- Corrections to how tasks were performed.
+- Stopping an incorrect action.
+- Asking for a follow-up the agent should have anticipated.
+
+These are particularly useful because they reveal where the agent's behavior failed to meet the user's expectations.
+
+**Extraction vs. Summarization:**
+
+- Extraction is useful for facts and rules.
+- Summarization is useful for artifacts, long results, and complicated decisions.
+
+The resulting memory must make sense on its own without requiring the original conversation.
+
+For example:
+
+Good: "If the sender is Robert, star the email."
+
+Bad: "If he is the sender, star the email."
+
+We also populate the metadata fields, such as `source`, `type`, and `time_created`.
+
+**Phase 2: Comparing with Existing Memories**
+
+We shouldn't immediately add every candidate memory to the vector database because existing memories might already contain the same information or even conflict with it.
+
+Instead:
+
+1. Search the vector database for memories related to the new candidate.
+2. Retrieve a subset of potentially related memories.
+3. Compare their metadata and content.
+4. Decide whether to ADD, UPDATE, or do nothing (NO-OP).
+
+This prevents duplicate, stale, and inconsistent information from accumulating.
+
+### Memory Writing Operations
+
+**1. ADD:**
+
+Create a new memory when the information doesn't already exist.
+
+**2. NO-OP:**
+
+Do nothing when the new memory duplicates existing information without adding anything useful.
+
+This prevents unnecessary duplicate records.
+
+**3. UPDATE:**
+
+Modify an existing memory when the new information adds details, clarifies an instruction, or changes its scope.
+
+UPDATE can be performed in two ways:
+
+- **MERGE:** Add new information to the existing memory without removing the previous information.
+- **OVERRIDE:** Replace the existing memory with the updated version.
+
+For example, if the user changes an instruction, the newer instruction can override the older one.
+
+However, OVERRIDE is a lossy operation because the old version is replaced.
+
+**Versioning:**
+
+An alternative to OVERRIDE is keeping both versions of the memory and using metadata to distinguish between them.
+
+Useful metadata includes:
+- `effective_date`: When a particular instruction became valid.
+- `user`: Which user the memory applies to.
+- `scope`: Which context or data source the memory applies to.
+
+This is useful when instructions change over time or when the same agent handles multiple contexts with different rules.
+
+For example, an email assistant might have different rules for work and personal inboxes.
+
+---
+
+## Evaluating Memory
+
+We can reuse evaluation techniques from previous sections to evaluate memory retrieval and writing.
+
+**1. Reading Evaluation:**
+
+Evaluate whether the correct memories are retrieved for a given task.
+
+We can measure:
+- Precision: How many retrieved memories are actually relevant?
+- Recall: How many of the relevant memories were successfully retrieved?
+- Whether the retrieved memories contain conflicting or outdated information.
+
+We should also evaluate whether memories are retrieved at the right time and whether they actually improve the agent's decisions.
+
+**2. Writing Evaluation:**
+
+Evaluate whether the agent correctly extracts and maintains memories.
+
+We can measure:
+- Whether useful information was extracted.
+- Whether metadata was populated correctly.
+- Whether duplicate memories were identified.
+- Whether ADD, UPDATE, and NO-OP operations were selected correctly.
+- Whether outdated or conflicting memories were handled properly.
+
+Logging every operation is important, including NO-OP operations.
+
+We should capture:
+- New candidate memories from Phase 1.
+- Relevant existing memories retrieved in Phase 2.
+- The resulting operation (ADD, UPDATE, or NO-OP).
+- The reason behind the selected operation.
+
+These traces help identify problems in memory writing and improve the system over time.
+
+**3. Ablation Testing:**
+
+We can disable the entire memory component in the harness and compare the agent's performance with and without memory.
+
+This allows us to evaluate whether memory actually improves the agent's behavior and task completion.
+
+We can also compare:
+- Performance with memory enabled.
+- Performance without memory.
+- Performance with different memory retrieval and writing strategies.
+
+The goal is to ensure that memory improves the agent rather than introducing unnecessary complexity or context failure modes.
+
+---
+
+## Summary
+
+- **Scratch Pads:** Temporary storage for raw data, usually in flat files, useful within a task.
+- **AGENTS.md:** Short instructions and information automatically loaded at the beginning of every session.
+- **Vector Database:** Persistent, searchable storage for reusable memories.
+- **Message History:** Previous conversations that can be searched when information wasn't stored as a memory.
+- **Reading Memories:** Retrieve relevant memories before taking actions.
+- **Writing Memories:** Extract reusable information from previous sessions and maintain the memory database.
+- **ADD:** Create a new memory.
+- **UPDATE:** Merge or override an existing memory.
+- **NO-OP:** Do nothing when the information is already stored.
+- **Versioning:** Preserve different versions of memories using metadata.
+- **Evaluation:** Measure retrieval quality, writing accuracy, and the actual impact of memory on agent performance.
+
+The goal is to store only reusable information, retrieve it when needed, and keep it accurate and consistent across sessions.
