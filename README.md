@@ -365,3 +365,345 @@ However, when we have a large number of tools and only a small subset is relevan
 
 The trade-off is between the additional retrieval overhead and the cost of including all tool definitions in every request.
 
+# Context Management
+
+Context management is just as important as having good search tools to retrieve information.
+
+It involves maintaining, formatting, and organizing the context over time, as well as deciding what information should be sent to the model at each step.
+
+Simply appending everything to the context and sending it to the model each time can result in:
+- Repeated information.
+- Conflicting information.
+- Unnecessarily long context.
+- Stale information (information that is no longer relevant, such as flawed code that has already been fixed).
+- Irrelevant information from previous tasks.
+
+All of these can contribute to **context rot** and context failure modes (context poisoning, clash, confusion, and distraction).
+
+### How to Manage Context
+
+Instead of blindly appending everything, we can optimize tool outputs and manage the existing context using several techniques:
+
+1. **Selective Tool Outputs:** Send only the relevant fields from a tool's output instead of its entire response.
+2. **Summarization:** Send a summary of the tool output while keeping the full data available elsewhere for future retrieval.
+3. **Truncation:** Maintain a fixed-size context window by removing older portions of the context.
+4. **Compaction:** Replace a large portion of the context with a summary containing the important information needed to continue the task.
+5. **Removing Redundant Information:** Remove or shorten tool calls and outputs that are no longer needed, such as duplicate tool calls.
+
+Removing unnecessary information from the context is generally referred to as **pruning**.
+
+---
+
+## Pruning
+
+Pruning is the process of removing irrelevant or redundant information before injecting it into the model's context.
+
+It is typically performed after retrieval and before context construction, often using hooks in the harness.
+
+There are two important pruning techniques:
+
+### 1. Deduplication
+
+Preventing duplicate documents or information from entering the context.
+
+This can be done using several approaches:
+
+**Exact Matching:**
+- Check document IDs and remove documents that have already been retrieved.
+- Compare exact text to identify duplicates.
+
+**Normalized Text Matching:**
+- Normalize text by removing unnecessary whitespace and applying other normalization techniques.
+- Compare the resulting text to identify duplicates.
+
+**Semantic Similarity:**
+- Use embedding models to calculate the semantic similarity between documents.
+- Remove documents whose similarity exceeds a predefined threshold.
+
+Multiple techniques can be combined to improve deduplication.
+
+### 2. Extraction
+
+Instead of injecting an entire document into the context, extract and inject only the relevant portions of its text.
+
+This can be done using:
+
+**Embedding Models:**
+- Calculate the similarity between document chunks and the query.
+- Retrieve the most relevant chunks based on their similarity scores.
+- Apply a predefined threshold to filter out irrelevant chunks.
+
+Embeddings are generally faster and cheaper, but similarity scores don't necessarily capture the broader task requirements.
+
+**LLM-as-a-Judge:**
+- Use an LLM to evaluate which portions of a document are relevant.
+- The LLM can consider the broader task and context instead of relying exclusively on similarity to the current query.
+
+This approach is generally more expensive and slower but can provide better contextual judgments.
+
+**Cross-Encoders:**
+
+Cross-encoders can evaluate the relevance of a query-document pair by processing both together. They generally provide more accurate relevance scoring than embedding similarity but require more computation.
+
+Extraction reduces the number of tokens injected into the context, helping prevent context rot and context failure modes.
+
+However, combining extraction with deduplication introduces an important problem.
+
+**The Problem with Document-Level Deduplication:**
+
+Imagine the following scenario:
+
+1. We retrieve document A.
+2. We extract lines 10–20 because they are relevant to the current task.
+3. We store its document ID in the list of already retrieved documents.
+4. Later, we need different information from document A, specifically lines 50–60.
+5. The deduplication mechanism sees that document A has already been retrieved and removes it entirely.
+
+As a result, we lose potentially relevant information from a document simply because we retrieved a different portion of it earlier.
+
+**Solution:**
+
+Instead of tracking retrieved documents using only their document IDs, associate the document ID with the extracted sections or line numbers.
+
+For example:
+- Document A, lines 10–20.
+- Document A, lines 50–60.
+
+This allows us to track which portions have already been retrieved without excluding the entire document.
+
+Scratch pads can also help solve this problem by keeping the full document available for future reference.
+
+---
+
+## Truncation
+
+Truncation is the process of removing an entire portion of the context, usually from the beginning, to reduce its size.
+
+When truncating, we should:
+- Preserve the system prompt and necessary tool definitions.
+- Remove complete turns rather than cutting through the middle of a turn.
+- Preserve important task state and information required for continuation.
+
+A useful approach is removing reasoning fields and intermediate outputs from previous tasks or queries because once those tasks are completed, their intermediate reasoning is often no longer needed.
+
+However, we should distinguish between removing intermediate reasoning and removing important conclusions or decisions. The latter may still be necessary for future steps.
+
+Truncation is relatively simple, but it comes with a major drawback: the model loses the removed information entirely unless it has been preserved somewhere else.
+
+Sometimes, instead of truncating information and continuing without any knowledge of it, it is better to summarize the context and preserve the most important information.
+
+This leads us to **Compaction**.
+
+---
+
+## Compaction
+
+Compaction is the process of replacing a large portion of the context with a shorter summary that preserves the important information needed to continue the task.
+
+Instead of keeping every previous interaction, we retain:
+- Important steps already completed.
+- Relevant information and findings.
+- Current task state.
+- Important decisions and constraints.
+- Remaining goals and next steps.
+
+### How to Trigger Compaction
+
+There are two common approaches:
+
+**1. Automatic Compaction Using Hooks:**
+
+The harness automatically triggers compaction when a predefined condition is met.
+
+For example:
+- The context exceeds a certain token limit.
+- The remaining context budget becomes too small.
+- A particular execution stage is completed.
+
+**2. Agent-Initiated Compaction Using Tools:**
+
+We provide the agent with a compaction tool and allow it to decide when compaction is necessary.
+
+This can result in more task-oriented compaction because the agent can consider the current task state and determine what information is important for continuation.
+
+### Important Considerations
+
+- The compaction prompt is extremely important because it determines what information gets preserved and what gets discarded.
+- We should use standardized, reusable compaction prompts rather than creating inconsistent summaries.
+- We need to decide when compaction should happen to avoid waiting until the context is already too large.
+- The summary must preserve important constraints, decisions, and task state, not just summarize the conversation chronologically.
+
+Coding agents such as Codex and Claude Code use context-management mechanisms to preserve important information while controlling context growth.
+
+---
+
+## Evaluation
+
+Evaluation here follows the same general principles discussed in the previous evaluation notes.
+
+However, one particularly important aspect is evaluating the quality of extraction.
+
+We can compare the actual retrieved and extracted information against **golden examples** containing the information that should be available to answer a particular query.
+
+We can then measure Recall to determine how much of the required information was successfully retrieved.
+
+The objective is to find a balance:
+
+- Too much information increases context size and the likelihood of context rot and context failure modes.
+- Too little information means we might miss important details that affect the answer.
+
+### False Positives vs. False Negatives in Extraction
+
+When evaluating extraction, we need to distinguish between false positives and false negatives.
+
+Consider the following scenario:
+
+We have a document containing 10 relevant pieces of information and 90 irrelevant pieces of information for a particular task.
+
+The extraction mechanism should ideally extract all 10 relevant pieces and exclude the other 90.
+
+**1. False Positive (FP):**
+
+An irrelevant piece of information is incorrectly classified as relevant and included in the context.
+
+Example:
+- The document contains information about database configuration and frontend styling.
+- Our task is to debug a database issue.
+- The extraction mechanism includes frontend styling information even though it is irrelevant.
+
+**Impact:**
+- Increases context size unnecessarily.
+- Introduces noise and potentially distracting information.
+- Can contribute to context distraction and context rot.
+
+**2. False Negative (FN):**
+
+A relevant piece of information is incorrectly classified as irrelevant and excluded from the context.
+
+Example:
+- We are debugging a database issue.
+- A document contains an important configuration detail buried in a section that doesn't appear directly related to the query.
+- The extraction mechanism excludes it.
+
+**Impact:**
+- Important information is missing from the context.
+- The model might produce an incorrect answer.
+- The model might make unnecessary tool calls to retrieve the missing information.
+- It can lead to incomplete reasoning or incorrect decisions.
+
+### Precision and Recall
+
+These two types of errors are reflected in Precision and Recall:
+
+**Precision:**
+
+Out of everything we extracted, how much was actually relevant?
+
+\[
+Precision = \frac{TP}{TP + FP}
+\]
+
+**Recall:**
+
+Out of everything that was actually relevant, how much did we successfully extract?
+
+\[
+Recall = \frac{TP}{TP + FN}
+\]
+
+Where:
+- TP (True Positive): Relevant information correctly extracted.
+- FP (False Positive): Irrelevant information incorrectly extracted.
+- FN (False Negative): Relevant information incorrectly excluded.
+
+**The Trade-off:**
+
+- High Precision means less irrelevant information enters the context.
+- High Recall means less relevant information is accidentally discarded.
+
+We generally want both to be high, but there can be a trade-off depending on the task.
+
+For context management, missing an important piece of information (FN) can sometimes be more damaging than including a little irrelevant information (FP).
+
+**An Important Problem: Query-Level vs. Task-Level Relevance**
+
+A piece of information might be irrelevant to the current query but relevant to the overall task.
+
+For example:
+
+- Overall task: Debug a failing payment workflow.
+- Current query: Investigate why the database transaction is failing.
+- Retrieved document: Contains both database transaction details and payment validation rules.
+
+Payment validation rules might not be directly relevant to the current database query, but they could become important when investigating the overall payment workflow.
+
+If extraction only considers the current query, it might discard information needed in a later step.
+
+Therefore, extraction should consider the broader task whenever possible, not just the immediate query.
+
+---
+
+## Scratch Pads
+
+Sometimes an agent retrieves a portion of a document using extraction but doesn't get the intended result.
+
+It might decide to search for the document again and retrieve another portion.
+
+Repeated retrieval can be expensive and introduce additional latency, especially when multiple tool calls are involved.
+
+A **Scratch Pad** can solve this problem by acting as an external memory store for information that the agent might need later.
+
+### How It Works
+
+1. The agent retrieves a document.
+2. It extracts the relevant portion and stores the full document in a scratch pad.
+3. It keeps a description, document ID, or another pointer to identify the stored document.
+4. If it needs more information from that document later, it can retrieve it from the scratch pad instead of searching for the document again.
+
+The scratch pad essentially allows the agent to preserve information outside the main context window and retrieve it when needed.
+
+### Important Considerations
+
+**1. Keeping Information Updated:**
+
+Scratch pads must be maintained properly.
+
+Outdated information can:
+- Poison the context with incorrect information.
+- Introduce conflicting information.
+- Become irrelevant as the task progresses.
+
+For example, if a scratch pad stores an old version of a code file after the agent has already modified it, retrieving that old version can lead to incorrect decisions.
+
+**2. Tool Call Overhead:**
+
+Accessing a scratch pad is itself a tool call.
+
+Repeatedly retrieving the same information from the scratch pad can introduce unnecessary latency and tool-call overhead.
+
+If some information is frequently needed in the current task, it might be better to keep it directly in the context instead of repeatedly retrieving it.
+
+**3. Choosing What to Store:**
+
+Scratch pads are most useful for information that:
+- Is too large to keep in the context.
+- Might be needed again later.
+- Is expensive to retrieve from its original source.
+- Can be identified and retrieved using a stable reference or pointer.
+
+The goal is to balance context size against the cost of retrieving stored information.
+
+---
+
+## Summary: Context Management Techniques
+
+| Technique | Purpose | Main Trade-off |
+|---|---|---|
+| Selective Tool Outputs | Include only necessary output fields | May discard useful details |
+| Deduplication | Remove repeated information | Can accidentally remove needed information |
+| Extraction | Include relevant portions of documents | Can miss information (false negatives) |
+| Truncation | Remove older context | Permanently loses removed context unless preserved elsewhere |
+| Compaction | Replace large context with a summary | Important details may be lost during summarization |
+| Scratch Pads | Store large information externally for later retrieval | Additional retrieval latency and maintenance |
+
+The overall goal of context management is to maintain a context that is **small, relevant, accurate, and sufficient for the current task**, without discarding information that might be needed later.
